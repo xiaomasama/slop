@@ -22,6 +22,9 @@ jobs:
       SLOP_SHA: 4a754c1882167e17a266cc971224de0e16138471
       IOSPLUS_REPO: https://github.com/akshaynexus/iOSPlus10
       IOSPLUS_SHA: 146e889430bab755329dde7104cc0fa002f44bfb
+      MACOS_VERSION: "13.5"
+      KERNEL_CONFIG: DEVELOPMENT
+      MACHINE_CONFIG: NEGRONI
     steps:
       - uses: actions/checkout@v4
 
@@ -82,3 +85,4 @@ jobs:
         with:
           name: negroni-xnu-iosplus10-build-log
           path: build.log
+
