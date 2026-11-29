@@ -1,0 +1,89 @@
+name: gpu-metal-next
+
+# Build the current upstream AdrenoMetal plugin against the current UniXNU
+# pins. This is a host-only experiment for the negroni iOS 18 root: it does
+# not touch boot/userdata and uploads only the built bundle and logs.
+
+on:
+  push:
+    branches: [b-early-log]
+    paths:
+      - ".github/workflows/gpu-metal-next.yml"
+  workflow_dispatch:
+
+jobs:
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install meson ninja cmake llvm bison flex glslang shaderc vulkan-headers
+          rustup toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Current UniXNU pins
+        run: |
+          U="$RUNNER_TEMP/UniXNU"
+          git clone -q --filter=blob:none https://github.com/UniXNU/UniXNU.git "$U"
+          git -C "$U" checkout -q 0251c95b021d5bc023f388b63a5d9549106a6e99
+          M="drivers/AdrenoMetal drivers/Adreno740 drivers/GopFramebuffer kits/AdrenoPM4 kits/ArmSmmu4K kits/AdrenoFirmware"
+          git -C "$U" submodule update --init --depth 50 $M
+          git -C "$U" submodule status $M
+          echo "U=$U" >> "$GITHUB_ENV"
+
+      - name: Pinned inputs
+        run: |
+          cd "$U"
+          mkdir -p .cache/gpu-reference .cache/mesa-tools/bin
+          python3 -m venv .cache/mesa-venv
+          .cache/mesa-venv/bin/pip -q install meson mako pyyaml packaging
+          for t in bison flex; do ln -sf "$(brew --prefix $t)/bin/$t" .cache/mesa-tools/bin/$t; done
+          M=$(python3 -c "import json;print(json.load(open('scripts/data/adreno-compiler-inputs.json'))['mesa']['commit'])")
+          git init -q .cache/mesa-work
+          git -C .cache/mesa-work fetch -q --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git "$M"
+          git -C .cache/mesa-work checkout -q FETCH_HEAD
+          for p in $(python3 -c "import json;print(' '.join(json.load(open('scripts/data/adreno-compiler-inputs.json'))['patches']))"); do
+            echo "mesa patch $p"
+            git -C .cache/mesa-work apply "$U/$p"
+          done
+          T=$(python3 -c "import json;print(json.load(open('scripts/data/gpu-metal-vulkan-inputs.json'))['translator']['commit'])")
+          R=$(python3 -c "import json;print(json.load(open('scripts/data/gpu-metal-vulkan-inputs.json'))['translator']['repository'])")
+          echo "translator $R @ $T"
+          git init -q .cache/gpu-reference/metal2vulkan
+          git -C .cache/gpu-reference/metal2vulkan fetch -q --depth 1 "$R" "$T"
+          git -C .cache/gpu-reference/metal2vulkan checkout -q FETCH_HEAD
+
+      - name: Turnip (Darwin KMD, iOS)
+        run: |
+          cd "$U"
+          python3 scripts/build-turnip-darwin.py --target ios || { tail -80 .cache/mesa-tu-ios-*.log; exit 1; }
+
+      - name: AdrenoMetal bridge (iOS)
+        run: |
+          cd "$U"
+          python3 scripts/build-adreno-metal-bridge.py --target ios
+
+      - name: AdrenoMetal plugin
+        run: |
+          cd "$U"
+          python3 scripts/build-adreno-metal-plugin.py --target ios --no-replay
+
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out/logs
+          cp -R "$U/build/adreno-metal-plugin" out/ 2>/dev/null || true
+          cp "$U/build/mesa-tu-ios/src/freedreno/vulkan/libvulkan_freedreno.dylib" out/ 2>/dev/null || true
+          cp "$U"/build/adreno-metal-bridge/ios/*.a out/ 2>/dev/null || true
+          cp "$U"/.cache/*.log out/logs/ 2>/dev/null || true
+          ls -laR out | head -80
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: negroni-gpu-metal-next
+          path: out
